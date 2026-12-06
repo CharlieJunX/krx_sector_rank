@@ -1,0 +1,55 @@
+name: 월간 업종 순위
+run-name: 월간 업종 순위 (${{ inputs.start_month }} ~ ${{ inputs.end_month }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_month:
+        description: 시작월 (YYYY-MM)
+        required: true
+        type: string
+      end_month:
+        description: 종료월 (YYYY-MM)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  monthly-ranking:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 저장소 가져오기
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Python 준비
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: 의존성 설치
+        run: python -m pip install -r requirements.txt
+
+      - name: 월간 순위 생성
+        env:
+          START_MONTH: ${{ inputs.start_month }}
+          END_MONTH: ${{ inputs.end_month }}
+          KRX_ID: ${{ secrets.KRX_ID }}
+          KRX_PW: ${{ secrets.KRX_PW }}
+        run: |
+          if [[ -z "$KRX_ID" || -z "$KRX_PW" ]]; then
+            echo "::error::Settings > Secrets and variables > Actions에 KRX_ID와 KRX_PW를 등록하세요."
+            exit 1
+          fi
+          python sector_rank_monthly.py --start="$START_MONTH" --end="$END_MONTH"
+
+      - name: 엑셀 결과 업로드
+        uses: actions/upload-artifact@v7
+        with:
+          path: 업종별_월간순위.xlsx
+          archive: false
+          if-no-files-found: error
