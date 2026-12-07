@@ -76,7 +76,7 @@ def fetch_wics_rows(session: requests.Session, url: str) -> list[dict]:
         page += 1
 
 
-def load_wics_members() -> tuple[dict[str, Industry], date]:
+def load_wics_members() -> tuple[dict[str, Industry], date | None]:
     current_url = WICS_URL
     try:
         with requests.Session() as session:
@@ -85,10 +85,11 @@ def load_wics_members() -> tuple[dict[str, Industry], date]:
             session.mount(WICS_URL, HTTPAdapter(max_retries=retries))
             sectors = fetch_wics_rows(session, WICS_URL)
             sectors = [row for row in sectors if re.fullmatch(r"G[0-9]{6}", row["sectorCode"])]
-            snapshot_dates = {date.fromisoformat(row["baseDate"]) for row in sectors}
-            if len(snapshot_dates) != 1:
+            base_dates = {row.get("baseDate") for row in sectors}
+            snapshot_dates = {date.fromisoformat(value) for value in base_dates if value is not None}
+            if len(snapshot_dates) > 1:
                 raise ValueError("WICS 소분류의 기준일을 확인할 수 없습니다.")
-            snapshot_date = snapshot_dates.pop()
+            snapshot_date = snapshot_dates.pop() if snapshot_dates and None not in base_dates else None
             members = {}
             for row in sectors:
                 industry = Industry(row["sectorCode"], row["sectorName"].strip())
@@ -104,7 +105,10 @@ def load_wics_members() -> tuple[dict[str, Industry], date]:
                     members[ticker] = industry
             if not members:
                 raise ValueError("WICS 소분류 구성종목이 없습니다.")
-            print(f"WICS 소분류 기준일 {snapshot_date}, {len(sectors)}개 업종, {len(members)}개 종목", flush=True)
+            print(
+                f"WICS 소분류 기준일 {snapshot_date or '미제공'}, {len(sectors)}개 업종, {len(members)}개 종목",
+                flush=True,
+            )
             return members, snapshot_date
     except (requests.RequestException, KeyError, TypeError, ValueError) as exc:
         raise RuntimeError(f"WICS 구성종목 조회 실패 ({current_url}). {exc}") from exc
@@ -160,7 +164,7 @@ def rank_sectors(
     return ranks
 
 
-def collect(start: date, end: date) -> tuple[Rankings, date]:
+def collect(start: date, end: date) -> tuple[Rankings, date | None]:
     # pykrx는 import 시 로그인 세션을 만들 수 있으므로 .env 로딩 후 가져온다.
     from pykrx import stock
     from pykrx.website.krx.market.core import 전종목시세
@@ -232,7 +236,7 @@ def industry_fills(rankings: Rankings) -> dict[str, PatternFill]:
 
 def write_workbook(
     rankings: Rankings,
-    snapshot_date: date,
+    snapshot_date: date | None,
     output: Path,
     *,
     monthly: bool = False,
