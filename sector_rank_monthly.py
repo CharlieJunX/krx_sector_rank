@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from calendar import monthrange
 from collections import defaultdict
@@ -43,6 +44,13 @@ def input_month(value: str) -> date:
         raise argparse.ArgumentTypeError("월을 YYYY-MM 형식으로 입력하세요.") from exc
 
 
+def input_excluded_ticker(value: str) -> tuple[str, str]:
+    match = re.fullmatch(r"(G[0-9]{6}):([0-9A-Z]{6})", value.upper())
+    if match is None:
+        raise argparse.ArgumentTypeError("제외 종목을 WICS업종코드:종목코드 형식으로 입력하세요.")
+    return match[1], match[2]
+
+
 def main() -> int:
     today = datetime.now(KST).date()
     current_month = today.replace(day=1)
@@ -51,9 +59,13 @@ def main() -> int:
     parser.add_argument("--start", type=input_month, help="조회 시작월. 기본값은 종료월 포함 최근 12개월")
     parser.add_argument(
         "--end", type=input_month, default=last_completed_month,
-        help="조회 종료월. 기본값은 지난달. 이번 달은 전날까지 집계",
+        help="조회 종료월. 기본값은 지난달. 이번 달은 오늘까지 집계",
     )
     parser.add_argument("--output", type=Path, default=Path("업종별_월간순위.xlsx"), help="엑셀 출력 경로")
+    parser.add_argument(
+        "--exclude-ticker", action="append", type=input_excluded_ticker, default=[],
+        metavar="WICS업종코드:종목코드", help="집계에서 제외할 종목. 종목마다 이 옵션을 반복",
+    )
     args = parser.parse_args()
 
     end_month = args.end
@@ -66,13 +78,14 @@ def main() -> int:
         parser.error("출력 파일의 확장자는 .xlsx여야 합니다.")
 
     month_end = end_month.replace(day=monthrange(end_month.year, end_month.month)[1])
-    end = min(month_end, today - timedelta(days=1))
-    if start > end:
-        parser.error("선택한 기간에 마감된 거래일이 없습니다.")
+    end = min(month_end, today)
 
+    excluded_tickers = defaultdict(set)
+    for industry_code, ticker in args.exclude_ticker:
+        excluded_tickers[industry_code].add(ticker)
     load_krx_environment(parser)
     try:
-        daily, snapshot_date = collect(start, end)
+        daily, snapshot_date = collect(start, end, excluded_tickers=excluded_tickers)
         monthly = rank_months(daily)
         completed_through = min(end_month, last_completed_month)
         expected_completed = (completed_through.year - start.year) * 12 + completed_through.month - start.month + 1

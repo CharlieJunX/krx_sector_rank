@@ -76,8 +76,11 @@ def fetch_wics_rows(session: requests.Session, url: str) -> list[dict]:
         page += 1
 
 
-def load_wics_members() -> tuple[dict[str, Industry], date | None]:
+def load_wics_members(
+    *, excluded_tickers: dict[str, set[str]] | None = None,
+) -> tuple[dict[str, Industry], date | None]:
     current_url = WICS_URL
+    exclusions = excluded_tickers or {}
     try:
         with requests.Session() as session:
             session.headers.update({"Referer": "https://finance.daum.net/", "User-Agent": "Mozilla/5.0"})
@@ -85,6 +88,9 @@ def load_wics_members() -> tuple[dict[str, Industry], date | None]:
             session.mount(WICS_URL, HTTPAdapter(max_retries=retries))
             sectors = fetch_wics_rows(session, WICS_URL)
             sectors = [row for row in sectors if re.fullmatch(r"G[0-9]{6}", row["sectorCode"])]
+            unknown_sectors = exclusions.keys() - {row["sectorCode"] for row in sectors}
+            if unknown_sectors:
+                raise ValueError(f"제외 옵션에 지정한 WICS 소분류가 없습니다. ({', '.join(sorted(unknown_sectors))})")
             base_dates = {row.get("baseDate") for row in sectors}
             snapshot_dates = {date.fromisoformat(value) for value in base_dates if value is not None}
             if len(snapshot_dates) > 1:
@@ -95,14 +101,32 @@ def load_wics_members() -> tuple[dict[str, Industry], date | None]:
                 industry = Industry(row["sectorCode"], row["sectorName"].strip())
                 current_url = f"{WICS_URL}/{industry.code}/stocks"
                 stocks = fetch_wics_rows(session, current_url)
-                if not industry.name or len(stocks) != row["stockCount"]:
-                    raise ValueError("WICS 소분류명 또는 구성종목 수가 일치하지 않습니다.")
+                if not industry.name:
+                    raise ValueError("WICS 소분류명이 비어 있습니다.")
                 for stock in stocks:
                     symbol = stock["symbolCode"]
                     ticker = symbol[1:]
                     if not re.fullmatch(r"A[0-9A-Z]{6}", symbol) or ticker in members:
                         raise ValueError(f"WICS 종목코드가 잘못되었거나 중복되었습니다. ({symbol})")
                     members[ticker] = industry
+                sector_exclusions = exclusions.get(industry.code, ())
+                missing_exclusions = {ticker for ticker in sector_exclusions if members.get(ticker) != industry}
+                missing_count = row["stockCount"] - len(stocks)
+                if missing_count not in (0, len(missing_exclusions)):
+                    raise ValueError(
+                        f"WICS 구성종목 수가 일치하지 않습니다. "
+                        f"(업종 목록 {row['stockCount']}개, 구성종목 응답 {len(stocks)}개)"
+                    )
+                if missing_count:
+                    print(
+                        f"WICS {industry.name} 구성종목 수 차이 {missing_count}개를 "
+                        f"지정한 제외 종목({', '.join(sorted(missing_exclusions))})으로 처리합니다.",
+                        flush=True,
+                    )
+            for industry_code, tickers in exclusions.items():
+                for ticker in tickers:
+                    if ticker in members and members[ticker].code == industry_code:
+                        del members[ticker]
             if not members:
                 raise ValueError("WICS 소분류 구성종목이 없습니다.")
             print(
@@ -164,7 +188,9 @@ def rank_sectors(
     return ranks
 
 
-def collect(start: date, end: date) -> tuple[Rankings, date | None]:
+def collect(
+    start: date, end: date, *, excluded_tickers: dict[str, set[str]] | None = None,
+) -> tuple[Rankings, date | None]:
     # pykrx는 import 시 로그인 세션을 만들 수 있으므로 .env 로딩 후 가져온다.
     from pykrx import stock
     from pykrx.website.krx.market.core import 전종목시세
@@ -187,7 +213,7 @@ def collect(start: date, end: date) -> tuple[Rankings, date | None]:
     if prior_day is None:
         raise RuntimeError(f"{days[0]}의 전 거래일 시가총액을 조회할 수 없습니다.")
 
-    members, snapshot_date = load_wics_members()
+    members, snapshot_date = load_wics_members(excluded_tickers=excluded_tickers)
     rankings: Rankings = {market: {} for market in MARKETS.values()}
     # 원본 MKT_ID를 사용해 전 종목 응답에서 양 시장을 구분한다.
     reader = 전종목시세()
